@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [egis0575]
+    tags: ["v*-eh575.*"]
+  pull_request:
+    branches: [egis0575]
+  workflow_dispatch:
+
+jobs:
+  ubuntu-opencv4:
+    name: Ubuntu 24.04 (OpenCV 4)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            meson ninja-build gcc g++ pkg-config diffutils \
+            libglib2.0-dev libgusb-dev libgudev-1.0-dev libpixman-1-dev \
+            libssl-dev libopencv-dev libcairo2-dev \
+            gobject-introspection libgirepository1.0-dev \
+            udev systemd-dev umockdev python3-gi python3-cairo
+
+      - name: Configure
+        run: |
+          meson setup build \
+            -Ddrivers=default \
+            -Ddoc=false \
+            -Dgtk-examples=false \
+            -Dinstalled-tests=false
+
+      - name: Build
+        run: meson compile -C build
+
+      - name: Run unit tests
+        run: meson test -C build --suite unit-tests --print-errorlogs
+
+      - name: Verify udev hwdb
+        run: meson test -C build udev-hwdb --print-errorlogs
+
+      - name: Run egis0575 umockdev capture test
+        run: meson test -C build egis0575 --print-errorlogs --timeout-multiplier 3
+
+  arch-opencv5:
+    name: Arch Linux (OpenCV 5)
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            gcc meson ninja pkgconf diffutils \
+            glib2 glib2-devel libgusb libgudev pixman openssl opencv cairo \
+            gobject-introspection systemd umockdev python-gobject python-cairo
+
+      - name: Configure
+        run: |
+          meson setup build \
+            -Ddrivers=default \
+            -Ddoc=false \
+            -Dgtk-examples=false \
+            -Dinstalled-tests=false
+
+      - name: Build
+        run: meson compile -C build
+
+      - name: Run unit tests
+        run: meson test -C build --suite unit-tests --print-errorlogs
+
+      - name: Verify udev hwdb
+        run: meson test -C build udev-hwdb --print-errorlogs
+
+      - name: Run egis0575 umockdev capture test
+        run: meson test -C build egis0575 --print-errorlogs --timeout-multiplier 3
