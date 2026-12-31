@@ -19,6 +19,7 @@
  */
 
 #define FP_COMPONENT "print"
+#include <config.h>
 #include "fpi-log.h"
 
 #include "fp-print-private.h"
@@ -46,11 +47,23 @@
 void
 fpi_print_add_print (FpPrint *print, FpPrint *add)
 {
-  g_return_if_fail (print->type == FPI_PRINT_NBIS);
-  g_return_if_fail (add->type == FPI_PRINT_NBIS);
+  g_return_if_fail (print->type == add->type);
+  g_return_if_fail (print->type == FPI_PRINT_NBIS ||
+                    print->type == FPI_PRINT_SIGFM);
 
   g_assert (add->prints->len == 1);
-  g_ptr_array_add (print->prints, g_memdup2 (add->prints->pdata[0], sizeof (struct xyt_struct)));
+  if (print->type == FPI_PRINT_NBIS)
+    {
+      g_ptr_array_add (print->prints, g_memdup2 (add->prints->pdata[0], sizeof (struct xyt_struct)));
+    }
+#ifdef HAVE_SIGFM
+  else if (print->type == FPI_PRINT_SIGFM)
+    {
+      SigfmImgInfo *copy = sigfm_copy_info (add->prints->pdata[0]);
+      g_assert_nonnull (copy);
+      g_ptr_array_add (print->prints, copy);
+    }
+#endif
 }
 
 /**
@@ -76,6 +89,13 @@ fpi_print_set_type (FpPrint     *print,
       g_assert_null (print->prints);
       print->prints = g_ptr_array_new_with_free_func (g_free);
     }
+#ifdef HAVE_SIGFM
+  else if (print->type == FPI_PRINT_SIGFM)
+    {
+      g_assert_null (print->prints);
+      print->prints = g_ptr_array_new_with_free_func ((GDestroyNotify) sigfm_free_info);
+    }
+#endif
   g_object_notify (G_OBJECT (print), "fpi-type");
 }
 
@@ -172,11 +192,68 @@ fpi_print_add_from_image (FpPrint *print,
                           FpImage *image,
                           GError **error)
 {
-  GPtrArray *minutiae;
-  struct fp_minutiae _minutiae;
-  struct xyt_struct *xyt;
+  if (!image)
+    {
+      g_set_error (error,
+                   G_IO_ERROR,
+                   G_IO_ERROR_INVALID_DATA,
+                   "Cannot add print data from NULL image!");
+      return FALSE;
+    }
 
-  if (print->type != FPI_PRINT_NBIS || !image)
+  if (print->type == FPI_PRINT_NBIS)
+    {
+      GPtrArray *minutiae;
+      struct fp_minutiae _minutiae;
+      struct xyt_struct *xyt;
+
+      minutiae = fp_image_get_minutiae (image);
+      if (!minutiae || minutiae->len == 0)
+        {
+          g_set_error (error,
+                       G_IO_ERROR,
+                       G_IO_ERROR_INVALID_DATA,
+                       "No minutiae found in image or not yet detected!");
+          return FALSE;
+        }
+
+      _minutiae.num = minutiae->len;
+      _minutiae.list = (struct fp_minutia **) minutiae->pdata;
+      _minutiae.alloc = minutiae->len;
+
+      xyt = g_new0 (struct xyt_struct, 1);
+      minutiae_to_xyt (&_minutiae, image->width, image->height, xyt);
+      g_ptr_array_add (print->prints, xyt);
+    }
+#ifdef HAVE_SIGFM
+  else if (print->type == FPI_PRINT_SIGFM)
+    {
+      SigfmImgInfo *info = fpi_image_get_sigfm (image);
+      SigfmImgInfo *copy;
+
+      if (!info || sigfm_keypoints_count (info) < (gint) SIGFM_MIN_KEYPOINTS)
+        {
+          g_set_error (error,
+                       G_IO_ERROR,
+                       G_IO_ERROR_INVALID_DATA,
+                       "No SIGFM features found in image or not yet detected!");
+          return FALSE;
+        }
+
+      copy = sigfm_copy_info (info);
+      if (!copy)
+        {
+          g_set_error (error,
+                       G_IO_ERROR,
+                       G_IO_ERROR_FAILED,
+                       "Failed to copy SIGFM feature data!");
+          return FALSE;
+        }
+
+      g_ptr_array_add (print->prints, copy);
+    }
+#endif
+  else
     {
       g_set_error (error,
                    G_IO_ERROR,
@@ -184,24 +261,6 @@ fpi_print_add_from_image (FpPrint *print,
                    "Cannot add print data from image!");
       return FALSE;
     }
-
-  minutiae = fp_image_get_minutiae (image);
-  if (!minutiae || minutiae->len == 0)
-    {
-      g_set_error (error,
-                   G_IO_ERROR,
-                   G_IO_ERROR_INVALID_DATA,
-                   "No minutiae found in image or not yet detected!");
-      return FALSE;
-    }
-
-  _minutiae.num = minutiae->len;
-  _minutiae.list = (struct fp_minutia **) minutiae->pdata;
-  _minutiae.alloc = minutiae->len;
-
-  xyt = g_new0 (struct xyt_struct, 1);
-  minutiae_to_xyt (&_minutiae, image->width, image->height, xyt);
-  g_ptr_array_add (print->prints, xyt);
 
   g_clear_object (&print->image);
   print->image = g_object_ref (image);
@@ -266,6 +325,50 @@ fpi_print_bz3_match (FpPrint *print_template,
     }
 
   return FPI_MATCH_FAIL;
+}
+
+FpiMatchResult
+fpi_print_sigfm_match (FpPrint *print_template,
+                       FpPrint *print,
+                       gint     sigfm_threshold,
+                       GError **error)
+{
+#ifdef HAVE_SIGFM
+  SigfmImgInfo *probe;
+  guint i;
+
+  if (print_template->type != FPI_PRINT_SIGFM || print->type != FPI_PRINT_SIGFM)
+    {
+      *error = fpi_device_error_new_msg (FP_DEVICE_ERROR_NOT_SUPPORTED,
+                                         "It is only possible to match SIGFM type print data");
+      return FPI_MATCH_ERROR;
+    }
+
+  if (print->prints->len != 1)
+    {
+      *error = fpi_device_error_new_msg (FP_DEVICE_ERROR_GENERAL,
+                                         "New print contains more than one print!");
+      return FPI_MATCH_ERROR;
+    }
+
+  probe = g_ptr_array_index (print->prints, 0);
+
+  for (i = 0; i < print_template->prints->len; i++)
+    {
+      SigfmImgInfo *enrolled = g_ptr_array_index (print_template->prints, i);
+      gint score = sigfm_match_score (enrolled, probe);
+      fp_dbg ("sigfm score %d/%d", score, sigfm_threshold);
+
+      if (score >= sigfm_threshold)
+        return FPI_MATCH_SUCCESS;
+    }
+
+  return FPI_MATCH_FAIL;
+#else
+  *error = fpi_device_error_new_msg (FP_DEVICE_ERROR_NOT_SUPPORTED,
+                                     "libfprint was compiled without SIGFM support");
+  return FPI_MATCH_ERROR;
+#endif
 }
 
 /**

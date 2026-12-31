@@ -147,6 +147,7 @@ helper_sources = {
     'aes3k': files('drivers/aes3k.c'),
     'openssl': files(),
     'pixman': files(),
+    'sigfm': files(),
     'udev': files(),
     'virtual': files('drivers/virtual-device-listener.c'),
 }
@@ -226,6 +227,7 @@ deps += declare_dependency(include_directories: [
     root_inc,
     include_directories('nbis/include'),
     include_directories('nbis/libfprint-include'),
+    include_directories('sigfm'),
 ])
 
 libnbis = static_library('nbis',
@@ -241,13 +243,33 @@ libnbis = static_library('nbis',
     ]),
     install: false)
 
+private_link_libs = [ libnbis ]
+
+if 'sigfm' in driver_helpers
+    libsigfm = static_library('sigfm',
+        'sigfm/sigfm.cpp',
+        dependencies: deps,
+        cpp_args: cpp.get_supported_arguments([
+            '-std=c++17',
+            '-Wno-shadow',
+            '-Wno-cast-align',
+            '-Wno-undef',
+            '-Wno-ignored-qualifiers',
+            '-Wno-unused-parameter',
+            '-Wno-missing-declarations',
+            '-Wno-deprecated-enum-enum-conversion',
+        ]),
+        install: false)
+    private_link_libs += libsigfm
+endif
+
 libfprint_private = static_library('fprint-private',
     sources: [
         fpi_enums,
         libfprint_private_sources,
     ],
     dependencies: deps,
-    link_with: libnbis,
+    link_with: private_link_libs,
     install: false)
 
 libfprint_drivers = static_library('fprint-drivers',

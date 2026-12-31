@@ -64,6 +64,9 @@ fp_image_finalize (GObject *object)
   g_clear_pointer (&self->data, g_free);
   g_clear_pointer (&self->binarized, g_free);
   g_clear_pointer (&self->minutiae, g_ptr_array_unref);
+#ifdef HAVE_SIGFM
+  g_clear_pointer (&self->sigfm_info, sigfm_free_info);
+#endif
 
   G_OBJECT_CLASS (fp_image_parent_class)->finalize (object);
 }

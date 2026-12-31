@@ -20,6 +20,7 @@
 
 #define FP_COMPONENT "print"
 
+#include <config.h>
 #include "fp-print-private.h"
 #include "fpi-compat.h"
 #include "fpi-log.h"
@@ -628,6 +629,25 @@ fp_print_equal (FpPrint *self, FpPrint *other)
 
       return TRUE;
 
+    case FPI_PRINT_SIGFM:
+#ifdef HAVE_SIGFM
+      if (self->prints->len != other->prints->len)
+        return FALSE;
+
+      for (guint i = 0; i < self->prints->len; i++)
+        {
+          const SigfmImgInfo *a = g_ptr_array_index (self->prints, i);
+          const SigfmImgInfo *b = g_ptr_array_index (other->prints, i);
+
+          if (!sigfm_info_equal (a, b))
+            return FALSE;
+        }
+
+      return TRUE;
+#else
+      return FALSE;
+#endif
+
     case FPI_PRINT_UNDEFINED:
       g_assert_not_reached ();
     }
@@ -715,6 +735,45 @@ fp_print_serialize (FpPrint *print,
 
       g_variant_builder_close (&nested);
       g_variant_builder_add (&builder, "v", g_variant_builder_end (&nested));
+    }
+  else if (print->type == FPI_PRINT_SIGFM)
+    {
+#ifdef HAVE_SIGFM
+      GVariantBuilder nested = G_VARIANT_BUILDER_INIT (G_VARIANT_TYPE ("(aay)"));
+      guint i;
+
+      g_variant_builder_open (&nested, G_VARIANT_TYPE ("aay"));
+      for (i = 0; i < print->prints->len; i++)
+        {
+          SigfmImgInfo *info = g_ptr_array_index (print->prints, i);
+          size_t blob_len = 0;
+          uint8_t *blob = sigfm_serialize_info (info, &blob_len);
+
+          if (!blob)
+            {
+              g_variant_builder_clear (&nested);
+              g_variant_builder_clear (&builder);
+              g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                           "Failed to serialize SIGFM print data");
+              return FALSE;
+            }
+
+          g_variant_builder_add_value (&nested,
+                                       g_variant_new_fixed_array (G_VARIANT_TYPE_BYTE,
+                                                                  blob,
+                                                                  blob_len,
+                                                                  sizeof (guint8)));
+          sigfm_free_bytes (blob);
+        }
+
+      g_variant_builder_close (&nested);
+      g_variant_builder_add (&builder, "v", g_variant_builder_end (&nested));
+#else
+      g_variant_builder_clear (&builder);
+      g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                   "libfprint was compiled without SIGFM support");
+      return FALSE;
+#endif
     }
   else
     {
@@ -872,6 +931,43 @@ fp_print_deserialize (const guchar *data,
 
             g_ptr_array_add (result->prints, g_steal_pointer (&xyt));
           }
+      }
+      break;
+
+    case FPI_PRINT_SIGFM:
+      {
+#ifdef HAVE_SIGFM
+        g_autoptr(GVariant) prints = NULL;
+        guint i;
+
+        if (!g_variant_is_of_type (print_data, G_VARIANT_TYPE ("(aay)")))
+          goto invalid_format;
+
+        prints = g_variant_get_child_value (print_data, 0);
+
+        result = g_object_new (FP_TYPE_PRINT,
+                               "driver", driver,
+                               "device-id", device_id,
+                               "device-stored", device_stored,
+                               NULL);
+        g_object_ref_sink (result);
+        fpi_print_set_type (result, FPI_PRINT_SIGFM);
+
+        for (i = 0; i < g_variant_n_children (prints); i++)
+          {
+            g_autoptr(GVariant) child = g_variant_get_child_value (prints, i);
+            gsize blob_len = 0;
+            const guint8 *blob = g_variant_get_fixed_array (child, &blob_len, sizeof (guint8));
+            SigfmImgInfo *info = sigfm_deserialize_info (blob, blob_len);
+
+            if (!info)
+              goto invalid_format;
+
+            g_ptr_array_add (result->prints, info);
+          }
+#else
+        goto invalid_format;
+#endif
       }
       break;
 

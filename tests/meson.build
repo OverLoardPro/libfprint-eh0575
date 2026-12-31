@@ -316,6 +316,10 @@ unit_tests = [
     'fp-print',
 ]
 
+if 'sigfm' in driver_helpers
+    unit_tests += ['sigfm']
+endif
+
 if 'virtual_image' in drivers
     unit_tests += [
         'fp-context',

@@ -37,6 +37,8 @@ typedef struct
   FpImage            *capture_image;
 
   gint                bz3_threshold;
+  gint                sigfm_threshold;
+  gboolean            use_sigfm;
 } FpImageDevicePrivate;
 
 

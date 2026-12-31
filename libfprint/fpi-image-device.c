@@ -22,6 +22,7 @@
 
 #include "fp-image-device-private.h"
 #include "fp-image-device.h"
+#include "fpi-image.h"
 
 /**
  * SECTION: fpi-image-device
@@ -253,7 +254,9 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
   priv = fp_image_device_get_instance_private (FP_IMAGE_DEVICE (device));
   priv->minutiae_scan_active = FALSE;
 
-  if (!fp_image_detect_minutiae_finish (image, res, &error))
+  if (priv->use_sigfm
+      ? !fpi_image_detect_sigfm_finish (image, res, &error)
+      : !fp_image_detect_minutiae_finish (image, res, &error))
     {
       /* Cancel operation . */
       if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
@@ -264,10 +267,15 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
         }
 
       /* Replace error with a retry condition. */
-      g_warning ("Failed to detect minutiae: %s", error->message);
+      g_warning ("Failed to detect %s: %s",
+                 priv->use_sigfm ? "SIGFM features" : "minutiae",
+                 error->message);
       g_clear_pointer (&error, g_error_free);
 
-      error = fpi_device_retry_new_msg (FP_DEVICE_RETRY_GENERAL, "Minutiae detection failed, please retry");
+      error = fpi_device_retry_new_msg (FP_DEVICE_RETRY_GENERAL,
+                                        priv->use_sigfm
+                                        ? "Feature extraction failed, please retry"
+                                        : "Minutiae detection failed, please retry");
     }
 
   action = fpi_device_get_current_action (device);
@@ -282,7 +290,7 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
   if (!error)
     {
       print = fp_print_new (device);
-      fpi_print_set_type (print, FPI_PRINT_NBIS);
+      fpi_print_set_type (print, priv->use_sigfm ? FPI_PRINT_SIGFM : FPI_PRINT_NBIS);
       if (!fpi_print_add_from_image (print, image, &error))
         {
           g_clear_object (&print);
@@ -332,8 +340,14 @@ fpi_image_device_minutiae_detected (GObject *source_object, GAsyncResult *res, g
       for (i = 0; !error && i < templates->len; i++)
         {
           FpPrint *template = g_ptr_array_index (templates, i);
+          FpiMatchResult match_res;
 
-          if (fpi_print_bz3_match (template, print, priv->bz3_threshold, &error) == FPI_MATCH_SUCCESS)
+          if (priv->use_sigfm)
+            match_res = fpi_print_sigfm_match (template, print, priv->sigfm_threshold, &error);
+          else
+            match_res = fpi_print_bz3_match (template, print, priv->bz3_threshold, &error);
+
+          if (match_res == FPI_MATCH_SUCCESS)
             {
               result = template;
               break;
@@ -483,12 +497,18 @@ fpi_image_device_image_captured (FpImageDevice *self, FpImage *image)
 
   priv->minutiae_scan_active = TRUE;
 
-  /* XXX: We also detect minutiae in capture mode, we solely do this
+  /* XXX: We also detect features in capture mode, we solely do this
    *      to normalize the image which will happen as a by-product. */
-  fp_image_detect_minutiae (image,
+  if (priv->use_sigfm)
+    fpi_image_detect_sigfm (image,
                             fpi_device_get_cancellable (FP_DEVICE (self)),
                             fpi_image_device_minutiae_detected,
                             self);
+  else
+    fp_image_detect_minutiae (image,
+                              fpi_device_get_cancellable (FP_DEVICE (self)),
+                              fpi_image_device_minutiae_detected,
+                              self);
 
   /* XXX: This is wrong if we add support for raw capture mode. */
   fp_image_device_change_state (self, FPI_IMAGE_DEVICE_STATE_AWAIT_FINGER_OFF);

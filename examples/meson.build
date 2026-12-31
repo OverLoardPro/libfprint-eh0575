@@ -23,6 +23,16 @@ executable('cpp-test',
     dependencies: libfprint_dep,
 )
 
+if 'sigfm' in driver_helpers
+    executable('sigfm-eval',
+        'sigfm-eval.c',
+        dependencies: [
+            libfprint_private_dep,
+            glib_dep,
+        ],
+    )
+endif
+
 if installed_tests
     install_subdir('prints',
         install_dir: installed_tests_testdir)

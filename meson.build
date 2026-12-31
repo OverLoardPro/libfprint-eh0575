@@ -254,6 +254,73 @@ foreach i : driver_helpers
         libfprint_conf.set10('HAVE_UDEV', true)
 
         optional_deps += gudev_dep
+    elif i == 'sigfm'
+        opencv_dep = dependency('opencv5', required: false)
+        if not opencv_dep.found()
+            opencv_dep = dependency('opencv4', required: false)
+        endif
+        if not opencv_dep.found()
+            opencv_dep = dependency('opencv', required: false)
+        endif
+        if not opencv_dep.found()
+            error('OpenCV (opencv5/opencv4) is required for @0@ and possibly others'.format(driver))
+        endif
+
+        # Link only the core OpenCV modules SIGFM actually uses and pass the include
+        # path as a plain compile_arg (not a PkgConfigDependency) so gnome.generate_gir
+        # never emits --pkg=opencv5 and pulls optional Qt6/VTK/HDF5 modules under
+        # g-ir-scanner's -Wl,--no-as-needed.
+        opencv_libdir = opencv_dep.get_variable(pkgconfig: 'libdir', default_value: '')
+        opencv_lib_dirs = opencv_libdir != '' ? [opencv_libdir] : []
+        opencv_incdir = opencv_dep.get_variable(pkgconfig: 'includedir', default_value: '')
+        opencv_prefix = opencv_dep.get_variable(pkgconfig: 'prefix', default_value: '/usr')
+        sigfm_opencv_incdir = ''
+        foreach cand : [
+            opencv_incdir,
+            opencv_incdir != '' ? opencv_incdir / 'opencv5' : '',
+            opencv_incdir != '' ? opencv_incdir / 'opencv4' : '',
+            opencv_prefix / 'include' / 'opencv5',
+            opencv_prefix / 'include' / 'opencv4',
+        ]
+            if cand != '' and fs.is_dir(cand / 'opencv2')
+                sigfm_opencv_incdir = cand
+                break
+            endif
+        endforeach
+
+        opencv_core_lib = cpp.find_library('opencv_core', dirs: opencv_lib_dirs, required: false)
+        opencv_imgproc_lib = cpp.find_library('opencv_imgproc', dirs: opencv_lib_dirs, required: false)
+        opencv_flann_lib = cpp.find_library('opencv_flann', dirs: opencv_lib_dirs, required: false)
+        opencv_features_lib = cpp.find_library('opencv_features', dirs: opencv_lib_dirs, required: false)
+        if not opencv_features_lib.found()
+            opencv_features_lib = cpp.find_library('opencv_features2d', dirs: opencv_lib_dirs, required: false)
+        endif
+        opencv_geom_lib = cpp.find_library('opencv_geometry', dirs: opencv_lib_dirs, required: false)
+        if not opencv_geom_lib.found()
+            opencv_geom_lib = cpp.find_library('opencv_calib3d', dirs: opencv_lib_dirs, required: false)
+        endif
+
+        if (sigfm_opencv_incdir != '' and opencv_core_lib.found() and opencv_imgproc_lib.found() and
+            opencv_features_lib.found() and opencv_geom_lib.found())
+            sigfm_opencv_libs = [
+                opencv_features_lib,
+                opencv_geom_lib,
+                opencv_imgproc_lib,
+            ]
+            if opencv_flann_lib.found()
+                sigfm_opencv_libs += opencv_flann_lib
+            endif
+            sigfm_opencv_libs += opencv_core_lib
+            sigfm_opencv_dep = declare_dependency(
+                compile_args: ['-I' + sigfm_opencv_incdir],
+                dependencies: sigfm_opencv_libs,
+            )
+        else
+            sigfm_opencv_dep = opencv_dep
+        endif
+
+        libfprint_conf.set10('HAVE_SIGFM', true)
+        optional_deps += sigfm_opencv_dep
     endif
 endforeach
 

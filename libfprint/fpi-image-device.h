@@ -105,6 +105,8 @@ struct _FpImageDeviceClass
   FpDeviceClass parent_class;
 
   gint          bz3_threshold;
+  gint          sigfm_threshold;
+  gboolean      use_sigfm;
   gint          img_width;
   gint          img_height;
 
