@@ -66,6 +66,10 @@ drivers_tests = {
     'secugen': {},
 }
 
+if fs.exists('egis0575/device') and fs.exists('egis0575/capture.pcapng')
+    drivers_tests += { 'egis0575': { 'timeout': 30 } }
+endif
+
 if get_option('introspection')
   conf = configuration_data()
   conf.set('SRCDIR', meson.project_source_root())
